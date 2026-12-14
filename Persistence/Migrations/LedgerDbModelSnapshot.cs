@@ -16,7 +16,7 @@ partial class LedgerDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261214215650_Initial";
+    public override string LastMigrationId => "20261214221730_AddPaymentProcessing";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -26,6 +26,74 @@ partial class LedgerDbModelSnapshot : ModelSnapshot
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+        modelBuilder.Entity("Ledger.Entry", b =>
+            {
+                b.Property<Guid>("PostingId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Side")
+                    .HasColumnType("text");
+
+                b.Property<string>("Account")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<long>("Amount")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Currency")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("PostingId", "Side");
+
+                b.HasIndex("PostingId", "Account")
+                    .IsUnique();
+
+                b.ToTable("Entry", t =>
+                    {
+                        t.HasCheckConstraint("valid_entry", " \"Side\" IN ('Debit','Credit') AND \"Amount\">0 AND \"Currency\"='USD' ");
+                    });
+            });
+
+        modelBuilder.Entity("Ledger.Gateway", b =>
+            {
+                b.Property<Guid>("PaymentId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Operation")
+                    .HasColumnType("text");
+
+                b.Property<bool>("Success")
+                    .HasColumnType("boolean");
+
+                b.HasKey("PaymentId", "Operation");
+
+                b.ToTable("Gateway");
+            });
+
+        modelBuilder.Entity("Ledger.Inbox", b =>
+            {
+                b.Property<string>("Consumer")
+                    .HasColumnType("text");
+
+                b.Property<Guid>("EventId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Operation")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<Guid>("PaymentId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Consumer", "EventId");
+
+                b.HasIndex("PaymentId");
+
+                b.ToTable("Inbox");
+            });
 
         modelBuilder.Entity("Ledger.OutboxEvent", b =>
             {
@@ -101,12 +169,87 @@ partial class LedgerDbModelSnapshot : ModelSnapshot
                 b.ToTable("Payments");
             });
 
+        modelBuilder.Entity("Ledger.Posting", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Operation")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<Guid>("PaymentId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("PaymentId", "Operation")
+                    .IsUnique();
+
+                b.ToTable("Posting");
+            });
+
+        modelBuilder.Entity("Ledger.Trace", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<Guid>("EventId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Stage")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.ToTable("Trace");
+            });
+
+        modelBuilder.Entity("Ledger.Entry", b =>
+            {
+                b.HasOne("Ledger.Posting", null)
+                    .WithMany()
+                    .HasForeignKey("PostingId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("Ledger.Gateway", b =>
+            {
+                b.HasOne("Ledger.Payment", null)
+                    .WithMany()
+                    .HasForeignKey("PaymentId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("Ledger.Inbox", b =>
+            {
+                b.HasOne("Ledger.Payment", null)
+                    .WithMany()
+                    .HasForeignKey("PaymentId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
         modelBuilder.Entity("Ledger.OutboxEvent", b =>
             {
                 b.HasOne("Ledger.Payment", null)
                     .WithMany()
                     .HasForeignKey("PaymentId")
                     .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("Ledger.Posting", b =>
+            {
+                b.HasOne("Ledger.Payment", null)
+                    .WithMany()
+                    .HasForeignKey("PaymentId")
+                    .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
             });
 #pragma warning restore 612, 618

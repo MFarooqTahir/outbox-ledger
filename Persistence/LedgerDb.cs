@@ -10,6 +10,7 @@ public class LedgerDb(DbContextOptions<LedgerDb> options) : DbContext(options)
 
     protected override void OnModelCreating(ModelBuilder model)
     {
+        Processing.Configure(model);
         model.Entity<Payment>().HasIndex(p => p.Key).IsUnique();
         model.Entity<OutboxEvent>().HasIndex(e => new { e.PaymentId, e.Kind }).IsUnique();
         model.Entity<OutboxEvent>().HasOne<Payment>().WithMany().HasForeignKey(e => e.PaymentId)

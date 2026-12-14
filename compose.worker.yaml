@@ -1,0 +1,14 @@
+services:
+  broker:
+    image: rabbitmq:4-alpine
+    ports:
+      - "127.0.0.1:5672:5672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 3s
+      retries: 30
+    volumes:
+      - broker:/var/lib/rabbitmq
+    hostname: broker
+volumes:
+  broker:

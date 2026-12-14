@@ -33,8 +33,9 @@ pwsh -File ./demo.ps1
 
 Report SHA, test counts, actual demo output and CI status separately. Keep secrets and personal data out of commits.
 
-## Future work
+## Delivery
 
-B2 adds RabbitMQ publisher confirmations, a worker, durable fake gateway results independent of consumer rollback, and balanced entries. Test restart before publish, after confirmation, after gateway success and after consumer commit before acknowledgement. Deduplicate both delivery identity and business operation. Expect one gateway charge and one posting pair.
+B2 implements RabbitMQ publisher confirmations, a worker, durable fake gateway results independent of consumer rollback, and balanced entries. Test restart before publish, after confirmation, after gateway success and after consumer commit before acknowledgement. Deduplicate both delivery identity and business operation. Expect one gateway charge and one posting pair.
 
-B3 adds bounded retries, quarantine, replay, full reversals and reconciliation that rejects duplicate balanced pairs. Neither milestone is implemented.
+B3 adds bounded retries, quarantine, replay, full reversals and reconciliation that rejects duplicate balanced pairs. B3 is pending.
+

@@ -1,0 +1,164 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using RabbitMQ.Client;
+
+namespace Ledger;
+
+public sealed class Runner(string database, string mode = "success", string? barrier = null)
+{
+    public LedgerDb Open() => new(new DbContextOptionsBuilder<LedgerDb>().UseNpgsql(database).Options);
+
+    static async Task Main()
+    {
+        var worker = new Runner(Environment.GetEnvironmentVariable("ConnectionStrings__Ledger")!,
+            Environment.GetEnvironmentVariable("Simulator") ?? "success", Environment.GetEnvironmentVariable("TestBarrier"));
+        while (true)
+        {
+            try
+            {
+                await worker.Run(Environment.GetEnvironmentVariable("Broker")!);
+            }
+            catch (Exception ex)
+            {
+                if (Environment.GetEnvironmentVariable("TestBarrier") != null)
+                    Console.WriteLine(ex.GetType().Name);
+                Console.Error.WriteLine(ex.GetType().Name);
+                await Task.Delay(2000);
+            }
+        }
+    }
+
+    async Task Pause(string stage)
+    {
+        if (barrier != stage) return;
+        Console.WriteLine(stage);
+        await Task.Delay(Timeout.Infinite);
+    }
+
+    public const string Route = "payments";
+
+    public static async Task<IChannel> Channel(IConnection connection)
+    {
+        var channel = await connection.CreateChannelAsync(new CreateChannelOptions(true, true));
+        await channel.ExchangeDeclareAsync(Route, ExchangeType.Direct, true);
+        await channel.QueueDeclareAsync(Route, true, false, false);
+        await channel.QueueBindAsync(Route, Route, Route);
+        return channel;
+    }
+
+    async Task Run(string uri)
+    {
+        await using var schema = Open();
+        if ((await schema.Database.GetPendingMigrationsAsync()).Any())
+            throw new InvalidOperationException("Start API first");
+        await using var connection = await new ConnectionFactory { Uri = new Uri(uri), AutomaticRecoveryEnabled = false }.CreateConnectionAsync();
+        await using var channel = await Channel(connection);
+        while (true)
+        {
+            await Publish(channel);
+            var item = await channel.BasicGetAsync(Route, false);
+            if (item == null)
+            {
+                await Task.Delay(100);
+                continue;
+            }
+            try
+            {
+                var message = JsonSerializer.Deserialize<OutboxEvent>(item.Body.Span) ?? throw new JsonException();
+                await Consume(message);
+                await Pause("commit");
+                await channel.BasicAckAsync(item.DeliveryTag, false);
+                if (barrier == "drained" && await channel.MessageCountAsync(Route) == 0)
+                    await Pause("drained");
+            }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException)
+            {
+                Console.Error.WriteLine("Rejected conflicting or invalid delivery");
+                await channel.BasicRejectAsync(item.DeliveryTag, false);
+            }
+        }
+    }
+
+    public async Task Publish(IChannel channel, string route = Route)
+    {
+        await using var db = Open();
+        var e = await db.Events.Where(x => x.SentAt == null).OrderBy(x => x.Id).FirstOrDefaultAsync();
+        if (e == null) return;
+        await Pause("before");
+        await channel.BasicPublishAsync(Route, route, true, new BasicProperties
+        {
+            Persistent = true,
+            MessageId = e.Id.ToString(),
+            CorrelationId = e.CorrelationId.ToString()
+        }, JsonSerializer.SerializeToUtf8Bytes(e));
+        await Pause("confirmed");
+        await db.Events.Where(x => x.Id == e.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.SentAt, DateTimeOffset.UtcNow));
+    }
+
+    static async Task Log(LedgerDb db, Guid id, string stage)
+    {
+        db.Add(new Trace(Guid.NewGuid(), id, stage));
+        await db.SaveChangesAsync();
+    }
+
+    public async Task Consume(OutboxEvent e)
+    {
+        await using var db = Open();
+        await Log(db, e.Id, "delivery");
+        var original = await db.Events.SingleOrDefaultAsync(x => x.PaymentId == e.PaymentId && x.Kind == e.Kind);
+        var payment = await db.Payments.AsNoTracking().SingleOrDefaultAsync(x => x.Id == e.PaymentId);
+        if (payment == null || original == null || e.Id == Guid.Empty || e.Version != 1 ||
+            e.Kind != "PaymentRequested" || e.Operation != "Charge" ||
+            e != (original with { Id = e.Id, SentAt = null }) ||
+            e.Payload != JsonSerializer.Serialize(payment.Input, JsonSerializerOptions.Web) ||
+            await db.Events.AnyAsync(x => x.Id == e.Id && x.Id != original.Id))
+            throw new InvalidDataException();
+
+        if (await Duplicate(db, e)) return;
+        var result = await Simulate(e);
+        await Pause("gateway");
+
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var current = await db.Payments.FromSql($"SELECT * FROM \"Payments\" WHERE \"Id\"={e.PaymentId} FOR UPDATE").SingleAsync();
+        if (await Duplicate(db, e)) return;
+        db.Add(new Inbox(Route, e.Id, e.PaymentId, e.Operation));
+        if (!await db.Set<Inbox>().AnyAsync(x => x.PaymentId == e.PaymentId && x.Operation == e.Operation))
+        {
+            if (current.State != "Requested" || current.Input != payment.Input) throw new InvalidDataException();
+            if (result.Success)
+            {
+                var posting = new Posting(Guid.NewGuid(), e.PaymentId, e.Operation);
+                db.Add(posting);
+                db.Add(new Entry(posting.Id, "Debit", current.AccountId, current.AmountMinor, current.Currency));
+                db.Add(new Entry(posting.Id, "Credit", "settlement", current.AmountMinor, current.Currency));
+            }
+            string state = result.Success ? "Posted" : "Declined";
+            await db.Payments.Where(x => x.Id == e.PaymentId).ExecuteUpdateAsync(s => s.SetProperty(x => x.State, state));
+        }
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+    }
+
+    static async Task<bool> Duplicate(LedgerDb db, OutboxEvent e)
+    {
+        var record = await db.Set<Inbox>().FindAsync(Route, e.Id);
+        if (record == null) return false;
+        if (record.PaymentId != e.PaymentId || record.Operation != e.Operation) throw new InvalidDataException();
+        return true;
+    }
+
+    async Task<Gateway> Simulate(OutboxEvent e)
+    {
+        await using var gateway = Open();
+        await Log(gateway, e.Id, "attempt");
+        var existing = await gateway.Set<Gateway>().FindAsync(e.PaymentId, e.Operation);
+        if (existing != null) return existing;
+        if (mode == "transient") throw new TimeoutException();
+        var inserted = await gateway.Database.ExecuteSqlAsync($"""
+            INSERT INTO "Gateway" ("PaymentId","Operation","Success")
+            VALUES ({e.PaymentId},{e.Operation},{mode != "decline"}) ON CONFLICT DO NOTHING
+            """);
+        if (inserted == 1 && mode == "timeout") throw new TimeoutException();
+        return (await gateway.Set<Gateway>().FindAsync(e.PaymentId, e.Operation))!;
+    }
+}
