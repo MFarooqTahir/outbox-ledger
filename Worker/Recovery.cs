@@ -26,18 +26,21 @@ public sealed partial class Runner
         if (previous == null) db.Add(next);
         else db.Update(next);
         await db.SaveChangesAsync();
+        ServiceTelemetry.Retries.Add(1);
+        ServiceTelemetry.Outcomes.Add(1, new KeyValuePair<string, object?>("outcome", uncertain ? "timeout" : "transient"));
+        System.Diagnostics.Activity.Current?.SetStatus(System.Diagnostics.ActivityStatusCode.Error);
         throw new ScheduledFailure();
     }
 
     sealed class ScheduledFailure : TimeoutException;
 
-    public async Task Deliver(ReadOnlyMemory<byte> body)
+    public async Task Deliver(ReadOnlyMemory<byte> body, string? parent = null)
     {
         OutboxEvent? e = null;
         try
         {
             e = JsonSerializer.Deserialize<OutboxEvent>(body.Span) ?? throw new JsonException();
-            await Consume(e);
+            await Consume(e, parent: parent);
         }
         catch (ScheduledFailure) { await Pause("scheduled"); }
         catch (Exception ex) when (ex is JsonException or InvalidDataException)
@@ -48,6 +51,7 @@ public sealed partial class Runner
                 INSERT INTO "Rejected" ("Fingerprint","EventId","Reason","At")
                 VALUES ({key},{e?.Id},{ex.GetType().Name},{Now}) ON CONFLICT DO NOTHING
                 """);
+            ServiceTelemetry.Quarantined.Add(1);
             Console.Error.WriteLine($"Quarantined {key}");
         }
     }

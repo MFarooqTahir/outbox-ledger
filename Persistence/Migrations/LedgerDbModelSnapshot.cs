@@ -16,7 +16,7 @@ partial class LedgerDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261215074127_AddDeliveryRecovery";
+    public override string LastMigrationId => "20261215080210_EventTraceParent";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -124,6 +124,9 @@ partial class LedgerDbModelSnapshot : ModelSnapshot
 
                 b.Property<DateTimeOffset?>("SentAt")
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("TraceParent")
+                    .HasColumnType("text");
 
                 b.Property<int>("Version")
                     .HasColumnType("integer");

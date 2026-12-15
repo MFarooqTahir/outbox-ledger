@@ -2,10 +2,31 @@ using Ledger;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
+using var telemetry = Ledger.ServiceTelemetry.Start("payments-api");
 builder.Services.AddDbContext<LedgerDb>((services, options) =>
     options.UseNpgsql(services.GetRequiredService<IConfiguration>().GetConnectionString("Ledger")
         ?? "Host=localhost;Port=55432;Database=ledger;Username=demo;Password=local-demo"));
 var app = builder.Build();
+if (telemetry != null)
+{
+    app.Use(async (context, next) =>
+    {
+        using var span = Ledger.ServiceTelemetry.Source.StartActivity("HTTP request", System.Diagnostics.ActivityKind.Server);
+        try
+        {
+            await next(context);
+            span?.SetTag("http.response.status_code", context.Response.StatusCode);
+            if (context.Response.StatusCode >= 500)
+                span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error);
+        }
+        catch
+        {
+            span?.SetTag("http.response.status_code", 500);
+            span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error);
+            throw;
+        }
+    });
+}
 
 await using (var scope = app.Services.CreateAsyncScope())
 {

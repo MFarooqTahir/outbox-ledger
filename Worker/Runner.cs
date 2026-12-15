@@ -13,6 +13,9 @@ public sealed partial class Runner(string database, string mode = "success", str
         var worker = new Runner(Environment.GetEnvironmentVariable("ConnectionStrings__Ledger")!,
             Environment.GetEnvironmentVariable("Simulator") ?? "success", Environment.GetEnvironmentVariable("TestBarrier"));
         if (args.Length != 0) return await worker.Command(args);
+        using var telemetry = ServiceTelemetry.Start("payments-worker");
+        ServiceTelemetry.Retries.Add(0);
+        ServiceTelemetry.Quarantined.Add(0);
         while (true)
         {
             try
@@ -64,7 +67,9 @@ public sealed partial class Runner(string database, string mode = "success", str
                 await Task.Delay(100);
                 continue;
             }
-            await Deliver(item.Body);
+            var parent = item.BasicProperties.Headers?.TryGetValue("traceparent", out var value) == true && value is byte[] bytes
+                ? System.Text.Encoding.ASCII.GetString(bytes) : null;
+            await Deliver(item.Body, parent);
             await Pause("commit");
             await channel.BasicAckAsync(item.DeliveryTag, false);
             if (barrier == "drained" && await channel.MessageCountAsync(Route) == 0)
@@ -76,11 +81,19 @@ public sealed partial class Runner(string database, string mode = "success", str
     {
         await using var db = Open();
         var e = await db.Events.Where(x => x.SentAt == null).OrderBy(x => x.Id).FirstOrDefaultAsync();
+        if (ServiceTelemetry.Pending.Enabled)
+        {
+            ServiceTelemetry.Pending.Record(e == null ? 0 : await db.Events.CountAsync(x => x.SentAt == null));
+            var oldest = e == null ? Now : await db.Events.Where(x => x.SentAt == null).MinAsync(x => x.CreatedAt);
+            ServiceTelemetry.Age.Record(Math.Max(0, (Now - oldest).TotalSeconds));
+        }
         if (e == null) return;
+        using var dispatch = Begin("outbox.publish", e, e.TraceParent, System.Diagnostics.ActivityKind.Producer);
         await Pause("before");
         await channel.BasicPublishAsync(Route, route, true, new BasicProperties
         {
             Persistent = true,
+            Headers = dispatch?.Id is string parent ? new Dictionary<string, object?> { ["traceparent"] = parent } : null,
             MessageId = e.Id.ToString(),
             CorrelationId = e.CorrelationId.ToString()
         }, JsonSerializer.SerializeToUtf8Bytes(e));
@@ -94,7 +107,30 @@ public sealed partial class Runner(string database, string mode = "success", str
         await db.SaveChangesAsync();
     }
 
-    public async Task Consume(OutboxEvent e, bool scheduled = false)
+    static System.Diagnostics.Activity? Begin(string name, OutboxEvent e, string? parent, System.Diagnostics.ActivityKind kind)
+    {
+        System.Diagnostics.ActivityContext.TryParse(parent, null, true, out var context);
+        var span = ServiceTelemetry.Source.StartActivity(name, kind, context);
+        if (span != null)
+        {
+            span.SetTag("event.id", e.Id).SetTag("payment.id", e.PaymentId).SetTag("correlation.id", e.CorrelationId);
+            Console.WriteLine(JsonSerializer.Serialize(new { name, e.Id, e.PaymentId, e.CorrelationId, trace = span.TraceId.ToString(), span = span.SpanId.ToString() }));
+        }
+        return span;
+    }
+
+    public async Task Consume(OutboxEvent e, bool scheduled = false, string? parent = null)
+    {
+        using var span = Begin("payments.consume", e, parent ?? e.TraceParent, System.Diagnostics.ActivityKind.Consumer);
+        try { await Process(e, scheduled); }
+        catch
+        {
+            span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error);
+            throw;
+        }
+    }
+
+    async Task Process(OutboxEvent e, bool scheduled)
     {
         await using var db = Open();
         await Log(db, e.Id, "delivery");
@@ -114,8 +150,10 @@ public sealed partial class Runner(string database, string mode = "success", str
             !await db.Set<Gateway>().AnyAsync(x => x.PaymentId == e.PaymentId && x.Operation == e.Operation)) return;
         if (reverse && payment.State is not ("Posted" or "Reversed")) throw new InvalidDataException();
         var result = await Simulate(e, original.Id, cycle);
+        ServiceTelemetry.Outcomes.Add(1, new KeyValuePair<string, object?>("outcome", result.Success ? "success" : "decline"));
         await Pause("gateway");
 
+        using var postingSpan = ServiceTelemetry.Source.StartActivity("ledger.post");
         await using var tx = await db.Database.BeginTransactionAsync();
         var current = await db.Payments.FromSql($"SELECT * FROM \"Payments\" WHERE \"Id\"={e.PaymentId} FOR UPDATE").SingleAsync();
         if (await Duplicate(db, e)) return;
@@ -137,6 +175,7 @@ public sealed partial class Runner(string database, string mode = "success", str
         if (cycle != null)
             await Complete(db, cycle);
         await tx.CommitAsync();
+        ServiceTelemetry.Payments.Add(1);
     }
 
     static async Task<bool> Duplicate(LedgerDb db, OutboxEvent e)
@@ -149,6 +188,7 @@ public sealed partial class Runner(string database, string mode = "success", str
 
     async Task<Gateway> Simulate(OutboxEvent e, Guid canonical, Recovery? cycle)
     {
+        using var operation = ServiceTelemetry.Source.StartActivity("gateway.simulate");
         await using var gateway = Open();
         await Log(gateway, e.Id, cycle?.Uncertain == true ? "lookup" : "attempt");
         var existing = await gateway.Set<Gateway>().FindAsync(e.PaymentId, e.Operation);

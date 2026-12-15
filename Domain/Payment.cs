@@ -17,4 +17,7 @@ public record Payment(Guid Id, string Key, long AmountMinor, string Currency, st
 }
 
 public record OutboxEvent(Guid Id, Guid PaymentId, string Kind, int Version, string Operation,
-    Guid CorrelationId, DateTimeOffset CreatedAt, string Payload, DateTimeOffset? SentAt);
+    Guid CorrelationId, DateTimeOffset CreatedAt, string Payload, DateTimeOffset? SentAt)
+{
+    public string? TraceParent { get; init; } = System.Diagnostics.Activity.Current?.Id;
+}

@@ -26,10 +26,23 @@ public partial class RecoveryTests(Services services) : IClassFixture<Services>
         await using var db = Worker.Open();
         await db.Database.MigrateAsync(db.Database.GetMigrations().First());
         await db.Database.ExecuteSqlRawAsync("TRUNCATE \"Payments\" CASCADE");
-        await db.Accept("test", new Request(1250, "USD", "demo-A"), default);
-        var e = await db.Events.AsNoTracking().SingleAsync();
+        // Exercise the original schema before the trace column exists.
+        var id = Guid.CreateVersion7();
+        var input = new Request(1250, "USD", "demo-A");
+        var payload = System.Text.Json.JsonSerializer.Serialize(input, System.Text.Json.JsonSerializerOptions.Web);
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "Payments" ("Id","Key","AmountMinor","Currency","AccountId","State")
+            VALUES ({id},'test',1250,'USD','demo-A','Requested')
+            """);
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "Events" ("Id","PaymentId","Kind","Version","Operation","CorrelationId","CreatedAt","Payload")
+            VALUES ({Guid.CreateVersion7()},{id},'PaymentRequested',1,'Charge',{Guid.NewGuid()},{DateTimeOffset.UtcNow},{payload})
+            """);
         await db.Database.MigrateAsync();
-        return e;
+        var migrated = await db.Events.AsNoTracking().SingleAsync();
+        Assert.Null(migrated.TraceParent);
+        Assert.Equal(id, migrated.PaymentId);
+        return migrated;
     }
 
     async Task StopAt(string stage, string mode = "success")
