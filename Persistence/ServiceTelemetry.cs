@@ -52,10 +52,16 @@ public sealed class ServiceTelemetry : BaseProcessor<Activity>
         var processor = new ServiceTelemetry
         {
             metrics = Sdk.CreateMeterProviderBuilder().SetResourceBuilder(resource)
-                .AddMeter(Instruments.Name).AddOtlpExporter().Build()
+                .AddMeter(Instruments.Name)
+                .AddView("*_duration_seconds", new ExplicitBucketHistogramConfiguration
+                {
+                    Boundaries = [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 7.5, 10, 20]
+                })
+                .AddOtlpExporter().Build()
         };
         ActivitySource.AddActivityListener(processor.databaseListener);
         return Sdk.CreateTracerProviderBuilder().SetResourceBuilder(resource)
+            .SetSampler(new AlwaysOnSampler())
             .AddSource(Source.Name).AddProcessor(processor).AddOtlpExporter().Build();
     }
 
