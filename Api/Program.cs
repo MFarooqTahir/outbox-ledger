@@ -30,6 +30,26 @@ app.MapGet("/payments/{id:guid}", async Task<IResult> (Guid id, LedgerDb db, Can
     return payment is null ? Results.NotFound() : Results.Ok(payment);
 });
 
+app.MapPost("/payments/{id:guid}/reversals", async Task<IResult> (Guid id, HttpRequest request, LedgerDb db, CancellationToken ct) =>
+{
+    if (request.ContentLength > 0 || request.Headers.ContainsKey("Transfer-Encoding")) return Results.BadRequest();
+    await using var tx = await db.Database.BeginTransactionAsync(ct);
+    var payment = await db.Payments.FromSql($"SELECT * FROM \"Payments\" WHERE \"Id\"={id} FOR UPDATE").SingleOrDefaultAsync(ct);
+    if (payment == null) return Results.NotFound();
+    var reversal = await db.Events.SingleOrDefaultAsync(x => x.PaymentId == id && x.Kind == "ReversalRequested", ct);
+    if (reversal == null)
+    {
+        if (payment.State != "Posted") return Results.Conflict();
+        var original = await db.Events.SingleAsync(x => x.PaymentId == id && x.Kind == "PaymentRequested", ct);
+        reversal = new OutboxEvent(Guid.CreateVersion7(), id, "ReversalRequested", 1, "Reverse",
+            Guid.NewGuid(), DateTimeOffset.UtcNow, original.Payload, null);
+        db.Add(reversal);
+        await db.SaveChangesAsync(ct);
+    }
+    await tx.CommitAsync(ct);
+    return Results.Accepted($"/payments/{id}", new { operationId = reversal.Id });
+});
+
 await app.RunAsync();
 
 public partial class Program { }

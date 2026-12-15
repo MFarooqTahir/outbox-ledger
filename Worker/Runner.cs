@@ -4,14 +4,15 @@ using RabbitMQ.Client;
 
 namespace Ledger;
 
-public sealed class Runner(string database, string mode = "success", string? barrier = null)
+public sealed partial class Runner(string database, string mode = "success", string? barrier = null, TimeProvider? clock = null)
 {
     public LedgerDb Open() => new(new DbContextOptionsBuilder<LedgerDb>().UseNpgsql(database).Options);
 
-    static async Task Main()
+    static async Task<int> Main(string[] args)
     {
         var worker = new Runner(Environment.GetEnvironmentVariable("ConnectionStrings__Ledger")!,
             Environment.GetEnvironmentVariable("Simulator") ?? "success", Environment.GetEnvironmentVariable("TestBarrier"));
+        if (args.Length != 0) return await worker.Command(args);
         while (true)
         {
             try
@@ -55,6 +56,7 @@ public sealed class Runner(string database, string mode = "success", string? bar
         await using var channel = await Channel(connection);
         while (true)
         {
+            await RetryDue();
             await Publish(channel);
             var item = await channel.BasicGetAsync(Route, false);
             if (item == null)
@@ -62,20 +64,11 @@ public sealed class Runner(string database, string mode = "success", string? bar
                 await Task.Delay(100);
                 continue;
             }
-            try
-            {
-                var message = JsonSerializer.Deserialize<OutboxEvent>(item.Body.Span) ?? throw new JsonException();
-                await Consume(message);
-                await Pause("commit");
-                await channel.BasicAckAsync(item.DeliveryTag, false);
-                if (barrier == "drained" && await channel.MessageCountAsync(Route) == 0)
-                    await Pause("drained");
-            }
-            catch (Exception ex) when (ex is InvalidDataException or JsonException)
-            {
-                Console.Error.WriteLine("Rejected conflicting or invalid delivery");
-                await channel.BasicRejectAsync(item.DeliveryTag, false);
-            }
+            await Deliver(item.Body);
+            await Pause("commit");
+            await channel.BasicAckAsync(item.DeliveryTag, false);
+            if (barrier == "drained" && await channel.MessageCountAsync(Route) == 0)
+                await Pause("drained");
         }
     }
 
@@ -101,21 +94,26 @@ public sealed class Runner(string database, string mode = "success", string? bar
         await db.SaveChangesAsync();
     }
 
-    public async Task Consume(OutboxEvent e)
+    public async Task Consume(OutboxEvent e, bool scheduled = false)
     {
         await using var db = Open();
         await Log(db, e.Id, "delivery");
+        bool reverse = e.Operation == "Reverse";
         var original = await db.Events.SingleOrDefaultAsync(x => x.PaymentId == e.PaymentId && x.Kind == e.Kind);
         var payment = await db.Payments.AsNoTracking().SingleOrDefaultAsync(x => x.Id == e.PaymentId);
         if (payment == null || original == null || e.Id == Guid.Empty || e.Version != 1 ||
-            e.Kind != "PaymentRequested" || e.Operation != "Charge" ||
+            e.Kind != (reverse ? "ReversalRequested" : "PaymentRequested") || (!reverse && e.Operation != "Charge") ||
             e != (original with { Id = e.Id, SentAt = null }) ||
             e.Payload != JsonSerializer.Serialize(payment.Input, JsonSerializerOptions.Web) ||
             await db.Events.AnyAsync(x => x.Id == e.Id && x.Id != original.Id))
             throw new InvalidDataException();
 
         if (await Duplicate(db, e)) return;
-        var result = await Simulate(e);
+        var cycle = await Latest(db, original.Id);
+        if (cycle != null && !scheduled && cycle.Status != "Done" &&
+            !await db.Set<Gateway>().AnyAsync(x => x.PaymentId == e.PaymentId && x.Operation == e.Operation)) return;
+        if (reverse && payment.State is not ("Posted" or "Reversed")) throw new InvalidDataException();
+        var result = await Simulate(e, original.Id, cycle);
         await Pause("gateway");
 
         await using var tx = await db.Database.BeginTransactionAsync();
@@ -124,18 +122,20 @@ public sealed class Runner(string database, string mode = "success", string? bar
         db.Add(new Inbox(Route, e.Id, e.PaymentId, e.Operation));
         if (!await db.Set<Inbox>().AnyAsync(x => x.PaymentId == e.PaymentId && x.Operation == e.Operation))
         {
-            if (current.State != "Requested" || current.Input != payment.Input) throw new InvalidDataException();
+            if (current.State != (reverse ? "Posted" : "Requested") || current.Input != payment.Input) throw new InvalidDataException();
             if (result.Success)
             {
                 var posting = new Posting(Guid.NewGuid(), e.PaymentId, e.Operation);
                 db.Add(posting);
-                db.Add(new Entry(posting.Id, "Debit", current.AccountId, current.AmountMinor, current.Currency));
-                db.Add(new Entry(posting.Id, "Credit", "settlement", current.AmountMinor, current.Currency));
+                db.Add(new Entry(posting.Id, "Debit", reverse ? "settlement" : current.AccountId, current.AmountMinor, current.Currency));
+                db.Add(new Entry(posting.Id, "Credit", reverse ? current.AccountId : "settlement", current.AmountMinor, current.Currency));
             }
-            string state = result.Success ? "Posted" : "Declined";
+            string state = reverse ? (result.Success ? "Reversed" : "Posted") : (result.Success ? "Posted" : "Declined");
             await db.Payments.Where(x => x.Id == e.PaymentId).ExecuteUpdateAsync(s => s.SetProperty(x => x.State, state));
         }
         await db.SaveChangesAsync();
+        if (cycle != null)
+            await Complete(db, cycle);
         await tx.CommitAsync();
     }
 
@@ -147,18 +147,25 @@ public sealed class Runner(string database, string mode = "success", string? bar
         return true;
     }
 
-    async Task<Gateway> Simulate(OutboxEvent e)
+    async Task<Gateway> Simulate(OutboxEvent e, Guid canonical, Recovery? cycle)
     {
         await using var gateway = Open();
-        await Log(gateway, e.Id, "attempt");
+        await Log(gateway, e.Id, cycle?.Uncertain == true ? "lookup" : "attempt");
         var existing = await gateway.Set<Gateway>().FindAsync(e.PaymentId, e.Operation);
         if (existing != null) return existing;
-        if (mode == "transient") throw new TimeoutException();
+        if (cycle?.Uncertain == true)
+        {
+            // An ambiguous result is lookup-only until the simulator can prove the outcome.
+            await gateway.Set<Recovery>().Where(x => x.EventId == canonical && x.Cycle == cycle.Cycle)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, "Unresolved"));
+            throw new ScheduledFailure();
+        }
+        if (mode == "transient") await Schedule(gateway, canonical, cycle, false);
         var inserted = await gateway.Database.ExecuteSqlAsync($"""
             INSERT INTO "Gateway" ("PaymentId","Operation","Success")
             VALUES ({e.PaymentId},{e.Operation},{mode != "decline"}) ON CONFLICT DO NOTHING
             """);
-        if (inserted == 1 && mode == "timeout") throw new TimeoutException();
+        if (inserted == 1 && mode == "timeout") await Schedule(gateway, canonical, cycle, true);
         return (await gateway.Set<Gateway>().FindAsync(e.PaymentId, e.Operation))!;
     }
 }

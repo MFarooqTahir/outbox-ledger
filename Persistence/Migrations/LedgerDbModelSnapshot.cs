@@ -16,7 +16,7 @@ partial class LedgerDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261214221730_AddPaymentProcessing";
+    public override string LastMigrationId => "20261215074127_AddDeliveryRecovery";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -188,6 +188,59 @@ partial class LedgerDbModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("Posting");
+            });
+
+        modelBuilder.Entity("Ledger.Recovery", b =>
+            {
+                b.Property<Guid>("EventId")
+                    .HasColumnType("uuid");
+
+                b.Property<int>("Cycle")
+                    .HasColumnType("integer");
+
+                b.Property<int>("Attempts")
+                    .HasColumnType("integer");
+
+                b.Property<DateTimeOffset>("Due")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Reason")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("Started")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<bool>("Uncertain")
+                    .HasColumnType("boolean");
+
+                b.HasKey("EventId", "Cycle");
+
+                b.ToTable("Recovery");
+            });
+
+        modelBuilder.Entity("Ledger.Rejected", b =>
+            {
+                b.Property<string>("Fingerprint")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("At")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid?>("EventId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Reason")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Fingerprint");
+
+                b.ToTable("Rejected");
             });
 
         modelBuilder.Entity("Ledger.Trace", b =>

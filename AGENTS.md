@@ -1,6 +1,6 @@
 # Outbox Ledger agent handoff
 
-Read README.md first. B1 covers request acceptance and persistence. Preserve the HTTP contract, PostgreSQL integration tests and independent repository. Do not add a worker, broker or gateway unless B2 is requested.
+Read README.md first. B1 covers request acceptance and persistence. Preserve the HTTP contract, PostgreSQL integration tests and independent repository. B2 and B3 are implemented. Keep RabbitMQ optional for the baseline.
 
 ## Invariants
 
@@ -37,5 +37,6 @@ Report SHA, test counts, actual demo output and CI status separately. Keep secre
 
 B2 implements RabbitMQ publisher confirmations, a worker, durable fake gateway results independent of consumer rollback, and balanced entries. Test restart before publish, after confirmation, after gateway success and after consumer commit before acknowledgement. Deduplicate both delivery identity and business operation. Expect one gateway charge and one posting pair.
 
-B3 adds bounded retries, quarantine, replay, full reversals and reconciliation that rejects duplicate balanced pairs. B3 is pending.
+B3 adds bounded retries, quarantine, replay, full reversals and reconciliation that rejects duplicate balanced pairs. Run pwsh -File ./scripts/demo-recovery.ps1 after the baseline. Use -Record only for intentional evidence updates. See docs/verification.md and docs/payment-sequences.md.
 
+Only one worker schedules retries. Never start one against the broker-free demo. TestBarrier is reserved for isolated test processes. The child writes a stage and blocks until killed. Keep the deadlines and check durable state on both sides. Testcontainers owns disposable databases and brokers. The recovery fixture downgrades to the initial migration for each case and must never target a shared database. Reconcile with the duplicate fixture in memory only. A failure must exit 1 and the next genuine report must pass.

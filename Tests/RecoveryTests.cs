@@ -116,7 +116,8 @@ public partial class RecoveryTests(Services services) : IClassFixture<Services>
     public async Task Ambiguous()
     {
         var e = await Seed();
-        await Assert.ThrowsAsync<TimeoutException>(() => new Runner(Database, "timeout").Consume(e));
+        var failure = await Assert.ThrowsAnyAsync<TimeoutException>(() => new Runner(Database, "timeout").Consume(e));
+        Assert.Equal("ScheduledFailure", failure.GetType().Name);
         await using var db = Worker.Open();
         Assert.True((await db.Set<Gateway>().SingleAsync()).Success);
         Assert.Empty(await db.Set<Entry>().ToListAsync());

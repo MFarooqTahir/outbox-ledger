@@ -23,5 +23,7 @@ public static class Processing
         foreach (var type in new[] { typeof(Gateway), typeof(Inbox), typeof(Posting) })
             m.Entity(type).HasOne(typeof(Payment)).WithMany().HasForeignKey("PaymentId");
         m.Entity<Trace>();
+        m.Entity<Recovery>().HasKey(x => new { x.EventId, x.Cycle });
+        m.Entity<Rejected>().HasKey(x => x.Fingerprint);
     }
 }

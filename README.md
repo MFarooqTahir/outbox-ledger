@@ -1,5 +1,11 @@
 # Outbox Ledger
 
+What happens when the gateway commits and the worker dies before posting? Restart retrieves the original result, then commits a single debit and credit. A second request to reverse the charge returns the same reference.
+
+Run **pwsh -File ./scripts/demo-recovery.ps1** with .NET 11.0.101, Docker Compose and PowerShell 7.2+. Reserve loopback ports 55433, 5673 and 5159. The script creates a unique Compose project and removes it on exit. Use -Record to refresh the synthetic [terminal recording](docs/recovery.cast) and [sample report](docs/reconciliation-sample.json). Play locally with asciinema play docs/recovery.cast. See [sequence diagrams](docs/payment-sequences.md) and [verification](docs/verification.md).
+
+## PostgreSQL-only baseline
+
 What happens when ten clients submit the same payment at once?
 
 ```text
@@ -8,7 +14,7 @@ What happens when ten clients submit the same payment at once?
 
 Observed locally with a synthetic USD 12.50 request. This first slice accepts a payment and persists a pending event. It never sends money. The optional worker delivers these events and posts simulated charges.
 
-## Run the demo
+### Run without a worker
 
 Install .NET SDK 11.0.101, Docker with Compose v2 and PowerShell 7.2+. Keep loopback ports 55432 and 5158 free. Run from the repository root.
 
@@ -39,7 +45,7 @@ curl -i http://127.0.0.1:5158/payments \
 | First valid POST or equivalent retry | 202 with the same ID and Location |
 | Different valid account or amount under that key | 409 |
 | Missing or blank key, nonpositive or fractional cents, unsupported currency or invalid account | 400 |
-| GET the Location | 200 with Requested state, or 404 for an unknown ID |
+| GET the Location | 200 with current state (Requested before processing), or 404 for an unknown ID |
 
 Use a single case-sensitive key of 1–128 characters. Currency is trimmed and normalized to USD. Account IDs are trimmed, case-sensitive and must begin with `demo-` followed by at least one character, up to 80 characters total.
 
@@ -81,3 +87,19 @@ In another PowerShell window run
 Use one dispatcher and one manual-ack consumer. The API migrates the database. The worker polls pending events, publishes persistent messages with mandatory routing and confirms, then records SentAt. A crash in between repeats the event ID. The gateway commits independently by payment and operation. A payment row lock serializes posting and inbox writes. Only a committed local outcome permits a success acknowledgement. The simulator supports success (default), decline, transient and timeout through the Simulator environment variable. It models durable idempotency, without external settlement or network guarantees.
 
 Stop both processes and run docker compose -p delivery -f compose.yaml -f compose.worker.yaml down before the broker-free demo.
+
+
+## Operations
+
+POST /payments/{id}/reversals with an empty body for a full reversal. Unknown payments return 404. A new request requires Posted (otherwise 409). Success returns 202 with operationId and the payment Location. Repeat even after completion to retrieve that reference. A pending reversal leaves Posted intact. A definitive reversal decline retains the original posting and is visible in the report. Partial refunds, fees and additional currencies are outside this simulation.
+
+With the same database environment as the worker, run
+
+    dotnet run --project Worker -- reconcile
+    dotnet run --project Worker -- replay --event-id <guid>
+
+Reconciliation writes JSON to stdout and a summary to stderr. Exit 0 allows pending work, 1 means inconsistent facts and 2 indicates command or database failure. The optional --fixture duplicate injects two additional entries into the in-memory report only. The report loads a repeatable-read snapshot into memory for small synthetic datasets.
+
+Inspect Recovery for the current cycle and prior replay history. Three total simulated attempts are allowed per cycle. After transient failures the worker waits 1 then 2 seconds plus 0–249 ms jitter before processing the stored event again. A timeout after commit triggers a result lookup only. An unavailable committed result stays Unresolved. Exhausted cycles require operator replay after removing the transient fault. Only the first replay schedules work. The original event and operation remain unchanged. Rejected stores a SHA-256 fingerprint, event ID when available, reason and UTC time for malformed or conflicting deliveries. Never replay untrusted payloads. Trace records deliveries, simulator attempts and lookups separately.
+
+The gateway shares the database failure domain. Real providers need durable idempotency and an authoritative lookup contract. This demo assumes one scheduler and a trusted local broker. It provides no authentication, multi-region failover or retention management.

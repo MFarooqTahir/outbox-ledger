@@ -1,0 +1,58 @@
+{
+  "Payments": [
+    {
+      "PaymentId": "01a278a8-db79-7a1b-83aa-c0dfb937206e",
+      "Currency": "USD",
+      "State": "Reversed",
+      "Results": [
+        {
+          "PaymentId": "01a278a8-db79-7a1b-83aa-c0dfb937206e",
+          "Operation": "Charge",
+          "Success": true
+        },
+        {
+          "PaymentId": "01a278a8-db79-7a1b-83aa-c0dfb937206e",
+          "Operation": "Reverse",
+          "Success": true
+        }
+      ],
+      "Entries": [
+        {
+          "PostingId": "90dabaa1-c6c8-42bf-911f-4e47b4e912e6",
+          "Side": "Credit",
+          "Account": "settlement",
+          "Amount": 1250,
+          "Currency": "USD"
+        },
+        {
+          "PostingId": "90dabaa1-c6c8-42bf-911f-4e47b4e912e6",
+          "Side": "Debit",
+          "Account": "demo-buyer",
+          "Amount": 1250,
+          "Currency": "USD"
+        },
+        {
+          "PostingId": "84fd361d-cdae-4f8a-ae88-ae6d1820e02d",
+          "Side": "Credit",
+          "Account": "demo-buyer",
+          "Amount": 1250,
+          "Currency": "USD"
+        },
+        {
+          "PostingId": "84fd361d-cdae-4f8a-ae88-ae6d1820e02d",
+          "Side": "Debit",
+          "Account": "settlement",
+          "Amount": 1250,
+          "Currency": "USD"
+        }
+      ],
+      "Net": {
+        "settlement": 0,
+        "demo-buyer": 0
+      },
+      "Verdict": "OK"
+    }
+  ],
+  "Orphans": 0,
+  "Errors": 0
+}

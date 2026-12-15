@@ -1,0 +1,8 @@
+{"version":2,"width":100,"height":18,"title":"Outbox Ledger recovery"}
+[0.4531289,"o","POST /payments twice | 1250 USD cents | 01a278a8-db79-7a1b-83aa-c0dfb937206e\r\n"]
+[5.685068,"o","Stopped worker after gateway commit | 1 success | 0 entries | Pending\r\n"]
+[13.0593679,"o","Restart and replay | No change | Posted | 1 charge | debit 1250 | credit 1250\r\n"]
+[13.2499804,"o","POST reversal twice | 01a278a9-0e96-72a8-8a6e-a33c38f7ed81\r\n"]
+[19.2558358,"o","Reversed | 1 reversal | 4 entries | demo-buyer 0 | settlement 0 | clean report\r\n"]
+[24.1544057,"o","Extra balanced pair in memory | mismatch | exit 1\r\n"]
+[26.3948939,"o","Database unchanged | exit 0\r\n"]
